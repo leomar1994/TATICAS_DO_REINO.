@@ -1200,6 +1200,20 @@ func _unhandled_input(ev: InputEvent) -> void:
 func _ponto_chao(pos: Vector2) -> Variant:
 	var o := cam.project_ray_origin(pos)
 	var d := cam.project_ray_normal(pos)
+	var melhor_t := INF
+	var achou = null
+	for u in _vivos():
+		var esc := 1.2 if u.chefe else 1.0
+		for alt in [0.45, 1.0, 1.55]:
+			var centro: Vector3 = u.position + Vector3(0, alt * esc, 0)
+			var t := (centro - o).dot(d)
+			if t <= 0.0:
+				continue
+			if (o + d * t).distance_to(centro) < 0.45 * esc and t < melhor_t:
+				melhor_t = t
+				achou = u.position
+	if achou != null:
+		return achou
 	return Plane(Vector3.UP, 0.0).intersects_ray(o, d)
 
 
