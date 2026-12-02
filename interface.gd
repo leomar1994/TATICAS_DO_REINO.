@@ -208,13 +208,13 @@ func montar(j) -> void:
 	pl.add_theme_stylebox_override("panel", _estilo(Color(0.04, 0.04, 0.05, 0.62)))
 	pl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(pl)
-	_ancorar(pl, 1, 1, 1, 1, -450, -270, -10, -84)
+	_ancorar(pl, 1, 1, 1, 1, -380, -200, -10, -84)
 	_log = RichTextLabel.new()
 	_log.bbcode_enabled = true
 	_log.scroll_following = true
 	_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_log.add_theme_font_size_override("normal_font_size", 12)
-	_log.add_theme_font_size_override("bold_font_size", 12)
+	_log.add_theme_font_size_override("normal_font_size", 11)
+	_log.add_theme_font_size_override("bold_font_size", 11)
 	pl.add_child(_log)
 
 	_alvo = _painel(COR_ACENTO, 4)
