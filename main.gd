@@ -1236,11 +1236,11 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if not mb.pressed:
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			zoom = clampf(zoom - 1.0, 6.0, 26.0)
+			zoom = clampf(zoom - 1.0, 4.0, 26.0)
 			_aplicar_zoom()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			zoom = clampf(zoom + 1.0, 6.0, 26.0)
+			zoom = clampf(zoom + 1.0, 4.0, 26.0)
 			_aplicar_zoom()
 			return
 		if fase != "jogador" or ocupado or acabou:

@@ -266,6 +266,7 @@ func configurar(k: String, d: Dictionary, eh_heroi: bool) -> void:
 		if chave == "capitao":
 			_peca(_caixa(0.6, 1.2, 0.04), Vector3(0, 1.0, 0.3), _m(Color("#7a1a14"), 0.0, 0.9), Vector3(6, 0, 0))
 			_peca(_caixa(0.07, 0.18, 0.42), Vector3(0, 2.0, 0.03), _m(Color("#b0302a")))
+		_montar_equipamento()
 		anim("parado")
 	else:
 		_montar_visual()
@@ -479,3 +480,275 @@ func atualizar() -> void:
 			_mat.albedo_color = _cor_mat
 		if _ap != null and not _ap.is_playing():
 			anim("parado")
+
+
+# ------------------------------------------------------------------ armas e trajes (presos aos ossos do modelo)
+
+const ESPADAS := {
+	"guerreiro": ["res://modelos/armas/espada_343.fbx", 1.1],
+	"ladino": ["res://modelos/armas/espada_944.fbx", 0.9],
+	"goblin": ["res://modelos/armas/espada_289.fbx", 0.75],
+	"capitao": ["res://modelos/armas/espada_941.fbx", 1.3],
+}
+var _sk: Skeleton3D = null
+
+
+func _osso(sufixo: String) -> int:
+	if _sk == null:
+		return -1
+	var melhor := -1
+	for i in _sk.get_bone_count():
+		var n := String(_sk.get_bone_name(i)).to_lower()
+		if n.ends_with(sufixo):
+			if melhor < 0 or n.length() < String(_sk.get_bone_name(melhor)).length():
+				melhor = i
+	return melhor
+
+
+## Pose de repouso de um osso no espaço do _visual (o espaço da unidade, frente = -Z).
+func _rest_vis(i: int) -> Transform3D:
+	return _visual.global_transform.affine_inverse() * _sk.global_transform * _sk.get_bone_global_rest(i)
+
+
+## Prende um nó ao osso: "desejado" é onde ele fica (no espaço da unidade) quando o modelo está em repouso.
+func _anexar(i: int, desejado: Transform3D) -> Node3D:
+	var at := BoneAttachment3D.new()
+	_sk.add_child(at)
+	at.bone_name = _sk.get_bone_name(i)
+	var sup := Node3D.new()
+	at.add_child(sup)
+	sup.transform = _rest_vis(i).affine_inverse() * desejado
+	return sup
+
+
+## Empunhadura de uma mão: X = para onde apontam os dedos (o fio da lâmina), Y = do mindinho para o indicador
+## (a lâmina sai por cima do polegar), Z = completa. N = lado da palma. Origem = meio do punho fechado.
+func _empunhadura(lado: String) -> Dictionary:
+	var h := _osso(lado + "hand")
+	if h < 0:
+		return {}
+	var ph := _rest_vis(h).origin
+	var ind := _osso(lado + "handindex1")
+	var mid := _osso(lado + "handmiddle1")
+	var pin := _osso(lado + "handpinky1")
+	if pin < 0:
+		pin = _osso(lado + "handring1")
+	var pol := _osso(lado + "handthumb1")
+	var x := Vector3.ZERO
+	var y := Vector3.UP
+	var n := Vector3.FORWARD
+	var c := ph
+	if ind >= 0 and mid >= 0 and pin >= 0:
+		var p_ind := _rest_vis(ind).origin
+		var pm := _rest_vis(mid).origin
+		var pp := _rest_vis(pin).origin
+		y = (p_ind - pp).normalized()
+		x = (pm - ph)
+		x = (x - y * x.dot(y)).normalized()
+		n = y.cross(x).normalized()
+		if pol >= 0 and n.dot(_rest_vis(pol).origin - ph) < 0.0:
+			n = -n
+		var w := (p_ind - pp).length()
+		c = ph + (pm - ph) * 0.8 + n * w * 0.55
+	else:
+		# sem dedos no esqueleto: usa o próprio osso da mão
+		var b := _rest_vis(h).basis.orthonormalized()
+		y = b.x
+		x = b.y
+		n = b.z
+		c = ph + x * 0.08
+	return {"x": x, "y": y, "n": n, "c": c, "osso": h}
+
+
+func _parte(pai: Node3D, mesh: Mesh, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation_degrees = rot
+	mi.material_override = mat
+	pai.add_child(mi)
+	_meshes.append(mi)
+	return mi
+
+
+var _calibrar: Array = []   # [suporte, osso, direção Y desejada, dica para X] (no espaço da unidade)
+
+
+## Coloca na mão: o conteúdo é feito com +Y = direção da lâmina/cabo e a origem no punho.
+## Depois que a animação "parado" começa, cada peça é girada para apontar para "dir_y" nessa pose.
+func _na_mao(lado: String, dir_y: Vector3 = Vector3(0, 0.45, -1), dica_x: Vector3 = Vector3.UP) -> Node3D:
+	var e := _empunhadura(lado)
+	if e.is_empty():
+		return null
+	var x: Vector3 = e["x"]
+	var y: Vector3 = e["y"]
+	var t := Transform3D(Basis(x, y, x.cross(y)).orthonormalized(), e["c"])
+	var sup := _anexar(e["osso"], t)
+	_calibrar.append([sup, e["osso"], dir_y, dica_x])
+	return sup
+
+
+func _escudo_na_mao(lado: String, raio: float, cor: Color, cor_aro: Color) -> void:
+	var s := _na_mao(lado, Vector3(-0.45, 0.05, -1), Vector3.UP)
+	if s == null:
+		return
+	var aco := _m(cor_aro, 0.8, 0.35)
+	var d := Vector3(0, 0.08, 0)
+	_parte(s, _cil(raio, raio * 0.96, 0.05), d, _m(cor, 0.15, 0.6))
+	var aro := TorusMesh.new()
+	aro.inner_radius = raio - 0.03
+	aro.outer_radius = raio + 0.01
+	_parte(s, aro, d, aco)
+	_parte(s, _esfera(raio * 0.22), d + Vector3(0, 0.03, 0), aco)
+
+
+## Gira as armas para a pose de espera (precisa da animação já aplicada ao esqueleto).
+func _calibrar_armas() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if _sk == null or not is_instance_valid(_sk):
+		return
+	var m := _visual.global_transform.affine_inverse() * _sk.global_transform
+	for c in _calibrar:
+		var sup: Node3D = c[0]
+		var pose: Transform3D = m * _sk.get_bone_global_pose(c[1])
+		var y: Vector3 = (c[2] as Vector3).normalized()
+		# o escudo vai para o lado da mão em que está
+		if c[2].x < 0.0 and pose.origin.x > 0.0:
+			y = Vector3(-c[2].x, c[2].y, c[2].z).normalized()
+		var x: Vector3 = c[3]
+		x = (x - y * x.dot(y)).normalized()
+		var alvo := Basis(x, y, x.cross(y))
+		sup.basis = pose.basis.inverse() * alvo
+
+
+func _espada_fbx(caminho: String, comp: float) -> Node3D:
+	if not ResourceLoader.exists(caminho):
+		return null
+	var ps = load(caminho)
+	if not (ps is PackedScene):
+		return null
+	var inst := (ps as PackedScene).instantiate() as Node3D
+	var acc: Array = []
+	Modelos._aabb_rec(inst, Transform3D.IDENTITY, acc)
+	if acc.is_empty():
+		return null
+	var bb: AABB = acc[0]
+	var k := comp / maxf(bb.size.y, 0.001)
+	inst.scale = Vector3.ONE * k
+	# o guarda-mão fica em y = 0 no arquivo; o meio do cabo, na metade de baixo
+	inst.position = Vector3(0, -bb.position.y * 0.5 * k, 0)
+	var piv := Node3D.new()
+	piv.add_child(inst)
+	var ms: Array = []
+	Modelos._coletar(piv, ms)
+	# o arquivo não traz textura: lâmina de aço, com um tom mais escuro para o chefe
+	var aco := _m(Color("#8f8a80") if chefe else Color("#c7ccd3"), 0.9, 0.28)
+	for mi in ms:
+		(mi as MeshInstance3D).material_override = aco
+	_meshes.append_array(ms)
+	return piv
+
+
+func _montar_equipamento() -> void:
+	var sks := _modelo.find_children("*", "Skeleton3D", true, false)
+	if sks.is_empty():
+		return
+	_sk = sks[0]
+	_calibrar_armas.call_deferred()
+	var madeira := _m(Color("#5a3d22"), 0.0, 0.85)
+	var aco := _m(Color("#b9bec6"), 0.85, 0.3)
+	if ESPADAS.has(chave):
+		var mao := _na_mao("right", Vector3(0, 0.55, -1), Vector3(0, -1, -0.3))
+		var esp := _espada_fbx(ESPADAS[chave][0], ESPADAS[chave][1])
+		if mao != null and esp != null:
+			mao.add_child(esp)
+	match chave:
+		"guerreiro":
+			_escudo_na_mao("left", 0.3, Color("#7a2018"), Color("#a8adb3"))
+		"capitao":
+			_escudo_na_mao("left", 0.34, Color("#3a1410"), Color("#6b5a3a"))
+		"clerigo":
+			var m := _na_mao("right", Vector3(0, 1, -0.6), Vector3(0, 0, -1))
+			if m != null:
+				_parte(m, _cil(0.022, 0.026, 0.62), Vector3(0, 0.12, 0), madeira)
+				_parte(m, _esfera(0.075), Vector3(0, 0.46, 0), aco)
+				for a in 6:
+					_parte(m, _caixa(0.025, 0.14, 0.09), Vector3(0, 0.46, 0), aco, Vector3(0, a * 30, 0))
+			_escudo_na_mao("left", 0.26, Color("#c9a227"), Color("#e8d9a0"))
+		"orc":
+			var m := _na_mao("right", Vector3(0.15, 1, -0.5), Vector3(0, 0, -1))
+			if m != null:
+				_parte(m, _cil(0.028, 0.032, 1.5), Vector3(0, 0.3, 0), madeira)
+				for lado in [-1.0, 1.0]:
+					_parte(m, _caixa(0.32, 0.36, 0.03), Vector3(lado * 0.17, 0.85, 0), aco, Vector3(0, 0, lado * 6))
+				_parte(m, _cil(0.0, 0.035, 0.12), Vector3(0, 1.08, 0), aco)
+		"goblin":
+			_arco_equip(_na_mao("left", Vector3(0, 1, -0.15), Vector3(0, 0, -1)))
+		"ladino":
+			var costas := _osso("spine2")
+			if costas >= 0:
+				var p := _rest_vis(costas).origin
+				var t := Transform3D(Basis(Vector3.BACK, deg_to_rad(28)), p + Vector3(0, -0.05, 0.2))
+				_arco_equip(_anexar(costas, t))
+		"mago":
+			_traje_mago()
+			var m := _na_mao("right", Vector3(0, 1, -0.12), Vector3(0, 0, -1))
+			if m != null:
+				var orbe := _m(Color("#b08cff"), 0.0, 0.2, 3.0)
+				_parte(m, _cil(0.022, 0.03, 1.85), Vector3(0, 0.3, 0), madeira)
+				_parte(m, _esfera(0.075), Vector3(0, 1.3, 0), orbe)
+				for a in 3:
+					var garra := _parte(m, _caixa(0.02, 0.2, 0.02), Vector3(0, 1.26, 0), madeira, Vector3(0, a * 120, 0))
+					garra.rotate_object_local(Vector3.RIGHT, deg_to_rad(22))
+				var luz := OmniLight3D.new()
+				luz.light_color = Color("#a98bff")
+				luz.light_energy = 0.8
+				luz.omni_range = 2.0
+				luz.position = Vector3(0, 1.3, 0)
+				m.add_child(luz)
+
+
+func _arco_equip(s: Node3D) -> void:
+	if s == null:
+		return
+	var madeira := _m(Color("#6b4a2a"), 0.0, 0.8)
+	_parte(s, _cil(0.02, 0.02, 0.12), Vector3.ZERO, _m(Color("#2b1f16")))
+	for lado in [-1.0, 1.0]:
+		_parte(s, _cil(0.012, 0.022, 0.5), Vector3(0.06, lado * 0.27, 0), madeira, Vector3(0, 0, lado * 14))
+		_parte(s, _cil(0.008, 0.012, 0.18), Vector3(0.0, lado * 0.58, 0), madeira, Vector3(0, 0, lado * -25))
+	_parte(s, _cil(0.003, 0.003, 1.28), Vector3(-0.04, 0, 0), _m(Color("#e0dccb")))
+
+
+## Traje do mago: túnica longa presa ao quadril, gola/capa nas costas e chapéu pontudo na cabeça.
+func _traje_mago() -> void:
+	var roxo := _m(Color("#33235f"), 0.0, 0.85)
+	var roxo_esc := _m(Color("#221641"), 0.0, 0.9)
+	var ouro := _m(Color("#d4a93a"), 0.7, 0.35)
+	var quad := _osso("hips")
+	if quad >= 0:
+		var ph := _rest_vis(quad).origin
+		var s := _anexar(quad, Transform3D(Basis.IDENTITY, Vector3(0, ph.y, 0)))
+		var alt := ph.y + 0.08 - 0.06
+		_parte(s, _cil(0.2, 0.4, alt), Vector3(0, 0.08 - alt / 2.0, 0.01), roxo)
+		var barra := TorusMesh.new()
+		barra.inner_radius = 0.385
+		barra.outer_radius = 0.42
+		var bm := _parte(s, barra, Vector3(0, 0.08 - alt + 0.03, 0.01), ouro)
+		bm.scale = Vector3(1, 0.5, 1)
+		_parte(s, _cil(0.215, 0.215, 0.07), Vector3(0, 0.07, 0.01), ouro)
+		_parte(s, _caixa(0.08, alt * 0.9, 0.02), Vector3(0, 0.08 - alt * 0.47, -0.25), ouro, Vector3(-11, 0, 0))
+	var peito := _osso("spine2")
+	if peito >= 0:
+		var pc := _rest_vis(peito).origin
+		var s2 := _anexar(peito, Transform3D(Basis.IDENTITY, pc))
+		_parte(s2, _cil(0.17, 0.3, 0.26), Vector3(0, 0.12, 0.0), roxo_esc)
+		_parte(s2, _caixa(0.5, pc.y * 0.85, 0.03), Vector3(0, -pc.y * 0.4 + 0.2, 0.17), roxo_esc, Vector3(8, 0, 0))
+	var cab := _osso("head")
+	if cab >= 0:
+		var pt := _rest_vis(cab).origin
+		var s3 := _anexar(cab, Transform3D(Basis.IDENTITY, pt))
+		var aba := _parte(s3, _cil(0.3, 0.3, 0.025), Vector3(0, 0.17, 0.01), roxo)
+		aba.rotation_degrees = Vector3(-6, 0, 0)
+		_parte(s3, _cil(0.0, 0.15, 0.5), Vector3(0, 0.42, 0.06), roxo, Vector3(-14, 0, 0))
+		_parte(s3, _cil(0.155, 0.16, 0.05), Vector3(0, 0.2, 0.012), ouro)
