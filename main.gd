@@ -761,7 +761,7 @@ func _checar_vigias(e: Unidade, ja: Dictionary) -> void:
 		if h.morto or h.caido or not h.prontidao or h.pront_cargas <= 0 or ja.has(h):
 			continue
 		var arma := _arma_dist(h)
-		var v := e.position - h.position
+		var v: Vector3 = e.position - h.position
 		v.y = 0
 		if v.length() < 0.1 or v.length() > float(arma["alc"]):
 			continue
@@ -1308,7 +1308,7 @@ func _no_cone_de_vigia(p: Vector3) -> bool:
 	for h in herois:
 		if h.morto or h.caido or not h.prontidao or h.pront_cargas <= 0:
 			continue
-		var v := p - h.position
+		var v: Vector3 = p - h.position
 		v.y = 0
 		var arma := _arma_dist(h)
 		if v.length() > 0.1 and v.length() <= float(arma["alc"]) and rad_to_deg(v.normalized().angle_to(h.pront_dir)) <= CONE_GRAUS:
