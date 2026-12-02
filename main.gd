@@ -50,6 +50,8 @@ var rng := RandomNumberGenerator.new()
 func _ready() -> void:
 	randomize()
 	rng.seed = 7
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED       # MSAA + modelos animados quebrava a imagem em placas AMD
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 	hud = Interface.new()
 	add_child(hud)
 	hud.montar(self)
@@ -178,33 +180,29 @@ func _montar_cena() -> void:
 ## Material com textura de ruído (terra, pedra) e relevo.
 func _mat_ruido(c1: Color, c2: Color, escala: float, freq: float) -> StandardMaterial3D:
 	var ruido := FastNoiseLite.new()
-	ruido.frequency = freq
+	ruido.frequency = freq * 2.0
 	ruido.fractal_octaves = 5
 	ruido.seed = rng.randi()
-	var grad := Gradient.new()
-	grad.set_color(0, c1)
-	grad.set_color(1, c2)
-	var tex := NoiseTexture2D.new()
-	tex.width = 512
-	tex.height = 512
-	tex.seamless = true
-	tex.noise = ruido
-	tex.color_ramp = grad
-	var nrm := NoiseTexture2D.new()
-	nrm.width = 512
-	nrm.height = 512
-	nrm.seamless = true
-	nrm.noise = ruido
-	nrm.as_normal_map = true
-	nrm.bump_strength = 8.0
+	var tam := 256
+	var img := ruido.get_seamless_image(tam, tam)
+	var cor := Image.create(tam, tam, false, Image.FORMAT_RGB8)
+	for y in tam:
+		for x in tam:
+			cor.set_pixel(x, y, c1.lerp(c2, img.get_pixel(x, y).r))
+	cor.generate_mipmaps()
+	var nrm := Image.create(tam, tam, false, Image.FORMAT_RGBA8)
+	nrm.copy_from(img)
+	nrm.convert(Image.FORMAT_RGBA8)
+	nrm.bump_map_to_normal_map(6.0)
+	nrm.generate_mipmaps()
 	var m := StandardMaterial3D.new()
-	m.albedo_texture = tex
+	m.albedo_texture = ImageTexture.create_from_image(cor)
 	m.normal_enabled = true
-	m.normal_texture = nrm
+	m.normal_texture = ImageTexture.create_from_image(nrm)
 	m.roughness = 0.95
 	m.uv1_triplanar = true
 	m.uv1_world_triplanar = true
-	m.uv1_scale = Vector3(escala, escala, escala)
+	m.uv1_scale = Vector3(escala, escala, escala) * 2.0
 	return m
 
 
@@ -760,6 +758,7 @@ func _atacar(at: Unidade, alvo: Unidade, arma: Dictionary, reacao: bool = false)
 	var r := R.ataque(int(prev["bonus"]), int(prev["ca"]), int(prev["vant"]))
 	at.vant_prox = false
 	if arma["dist"]:
+		at.anim("atacar")
 		_projetil(at.position, alvo.position, arma["proj"], 0.1, 0.22)
 	else:
 		at.golpe()
@@ -1071,6 +1070,7 @@ func _checar_vigias(e: Unidade, ja: Dictionary) -> void:
 
 func _mover(u: Unidade, pts: PackedVector3Array) -> void:
 	var ja := {}
+	u.anim("correr")
 	for i in range(1, pts.size()):
 		if u.morto or u.caido:
 			break
@@ -1081,6 +1081,8 @@ func _mover(u: Unidade, pts: PackedVector3Array) -> void:
 		await tw.finished
 		if not u.heroi and i % 2 == 0:
 			await _checar_vigias(u, ja)
+	if not u.morto and not u.caido:
+		u.anim("parado")
 	if not u.heroi and not u.morto and not u.caido:
 		await _checar_vigias(u, ja)
 

@@ -2,6 +2,7 @@ extends Node3D
 ## Uma unidade no campo de batalha (herói ou inimigo): ficha de D&D, estado do turno e visual montado com formas.
 
 const COR_PA := Color("#f2c14e")
+const Modelos = preload("res://modelos.gd")
 
 var chave := ""
 var dados: Dictionary = {}
@@ -40,6 +41,9 @@ var _rotulo: Label3D
 var _barra: Node3D
 var _barra_fg: MeshInstance3D
 var _pips: Array = []
+var _modelo: Node3D = null          # modelo animado (Mixamo); sem ele, o boneco é feito de formas
+var _ap: AnimationPlayer = null
+var _meshes: Array = []
 
 
 # ------------------------------------------------------------------ peças
@@ -254,7 +258,17 @@ func configurar(k: String, d: Dictionary, eh_heroi: bool) -> void:
 	_visual = Node3D.new()
 	_visual.scale = Vector3.ONE * _esc
 	add_child(_visual)
-	_montar_visual()
+	_modelo = Modelos.carregar(chave)
+	if _modelo != null:
+		_visual.add_child(_modelo)
+		_ap = _modelo.get_meta("ap", null)
+		_meshes = _modelo.get_meta("meshes", [])
+		if chave == "capitao":
+			_peca(_caixa(0.6, 1.2, 0.04), Vector3(0, 1.0, 0.3), _m(Color("#7a1a14"), 0.0, 0.9), Vector3(6, 0, 0))
+			_peca(_caixa(0.07, 0.18, 0.42), Vector3(0, 2.0, 0.03), _m(Color("#b0302a")))
+		anim("parado")
+	else:
+		_montar_visual()
 
 	_anel = MeshInstance3D.new()
 	var tor := TorusMesh.new()
@@ -335,6 +349,7 @@ func olhar(p: Vector3) -> void:
 
 ## Pequeno avanço para a frente: o golpe corpo a corpo.
 func golpe() -> void:
+	anim("atacar")
 	var tw := create_tween()
 	tw.tween_property(_visual, "position:z", -0.45, 0.08)
 	tw.tween_property(_visual, "position:z", 0.0, 0.18)
@@ -342,6 +357,17 @@ func golpe() -> void:
 
 ## Brilho vermelho rápido ao levar dano.
 func piscar() -> void:
+	if _modelo != null:
+		var ov := StandardMaterial3D.new()
+		ov.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ov.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		ov.albedo_color = Color(1.0, 0.2, 0.1, 0.65)
+		for m in _meshes:
+			(m as MeshInstance3D).material_overlay = ov
+		var tw2 := create_tween()
+		tw2.tween_property(ov, "albedo_color:a", 0.0, 0.35)
+		tw2.tween_callback(_tirar_overlay)
+		return
 	if _mat == null:
 		return
 	_mat.emission_enabled = true
@@ -351,7 +377,35 @@ func piscar() -> void:
 	tw.tween_property(_mat, "emission_energy_multiplier", 0.0, 0.35)
 
 
+func _tirar_overlay() -> void:
+	for m in _meshes:
+		if is_instance_valid(m):
+			(m as MeshInstance3D).material_overlay = null
+
+
+## Animação do modelo: parado, andar, correr, atacar ou defender.
+func anim(tipo: String) -> void:
+	if _ap == null or not _ap.has_animation(tipo):
+		return
+	if tipo == "atacar":
+		_ap.speed_scale = 1.5
+		_ap.play("atacar", 0.1)
+		if not _ap.animation_finished.is_connected(_fim_anim):
+			_ap.animation_finished.connect(_fim_anim)
+	else:
+		_ap.speed_scale = 1.0
+		if _ap.current_animation != tipo or not _ap.is_playing():
+			_ap.play(tipo, 0.2)
+
+
+func _fim_anim(_n: StringName) -> void:
+	if not morto and not caido:
+		anim("parado")
+
+
 func anim_morte() -> void:
+	if _ap != null:
+		_ap.pause()
 	_anel.visible = false
 	_barra.visible = false
 	_rotulo.visible = false
@@ -405,14 +459,23 @@ func atualizar() -> void:
 		_visual.rotation = Vector3(deg_to_rad(-85), 0, 0)
 		_visual.position.y = 0.25
 		_visual.scale = Vector3.ONE * _esc
-		_mat.albedo_color = _cor_mat.darkened(0.35)
+		if _mat != null:
+			_mat.albedo_color = _cor_mat.darkened(0.35)
+		if _ap != null:
+			_ap.pause()
 	elif caido:
 		_visual.rotation = Vector3(deg_to_rad(12), 0, 0)
 		_visual.position.y = -0.25
 		_visual.scale = Vector3(_esc, _esc * 0.85, _esc)
-		_mat.albedo_color = _cor_mat.darkened(0.35)
+		if _mat != null:
+			_mat.albedo_color = _cor_mat.darkened(0.35)
+		if _ap != null:
+			_ap.pause()
 	else:
 		_visual.rotation = Vector3.ZERO
 		_visual.position.y = 0.0
 		_visual.scale = Vector3.ONE * _esc
-		_mat.albedo_color = _cor_mat
+		if _mat != null:
+			_mat.albedo_color = _cor_mat
+		if _ap != null and not _ap.is_playing():
+			anim("parado")
