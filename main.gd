@@ -7,6 +7,7 @@ extends Node3D
 const Unidade = preload("res://unidade.gd")
 const D = preload("res://dados.gd")
 const R = preload("res://regras.gd")
+const Interface = preload("res://interface.gd")
 
 const LARG := 24.0
 const PROF := 16.0
@@ -32,27 +33,28 @@ var hover_ponto := Vector3.ZERO
 
 var piv: Node3D
 var cam: Camera3D
-var zoom := 14.0
+var zoom := 15.0
 var im: ImmediateMesh
 var mat_linha: StandardMaterial3D
 var mat_cone: StandardMaterial3D
 var vigias: Dictionary = {}
 
-var lbl_topo: Label
-var log_txt: RichTextLabel
-var caixa_cartas: HBoxContainer
-var caixa_acoes: HBoxContainer
-var caixa_dica: PanelContainer
-var lbl_dica: Label
-var painel_fim: PanelContainer
-var lbl_fim: Label
+var hud: Interface
+var lbl_chance: Label3D
+var escudos: Array = []      # marcadores de cobertura no destino do movimento
+var tochas: Array = []       # luzes dos braseiros (tremulam)
+var tempo := 0.0
+var rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
 	randomize()
+	rng.seed = 7
+	hud = Interface.new()
+	add_child(hud)
+	hud.montar(self)
 	_montar_cena()
 	_montar_mapa()
-	_montar_hud()
 	_criar_unidades()
 	registrar("[b]Missão:[/b] sele as duas [color=#c58cff]Fendas Sombrias[/color] e derrote o [b]Capitão Hobgoblin[/b].")
 	registrar("Clique no chão para mover e no inimigo para atacar. Atrás de muros baixos você tem meia cobertura (+2 CA); atrás de pilares, +5. Alvo sem cobertura: ataque com vantagem.")
@@ -65,50 +67,68 @@ func _ready() -> void:
 func _montar_cena() -> void:
 	var amb := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#1b1a24")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#8a90a8")
+	var ceu := Sky.new()
+	var mat_ceu := ProceduralSkyMaterial.new()
+	mat_ceu.sky_top_color = Color("#15171f")
+	mat_ceu.sky_horizon_color = Color("#5a3e33")
+	mat_ceu.ground_horizon_color = Color("#3a2c24")
+	mat_ceu.ground_bottom_color = Color("#0e0c0b")
+	ceu.sky_material = mat_ceu
+	env.background_mode = Environment.BG_SKY
+	env.sky = ceu
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.55
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.05
+	env.ssao_enabled = true
+	env.ssao_radius = 1.2
+	env.ssao_intensity = 2.2
+	env.glow_enabled = true
+	env.glow_intensity = 0.8
+	env.glow_bloom = 0.08
+	env.fog_enabled = true
+	env.fog_light_color = Color("#3d3029")
+	env.fog_density = 0.014
+	env.adjustment_enabled = true
+	env.adjustment_contrast = 1.12
+	env.adjustment_saturation = 0.8
 	amb.environment = env
 	add_child(amb)
 
 	var sol := DirectionalLight3D.new()
-	sol.rotation_degrees = Vector3(-55, -35, 0)
-	sol.light_energy = 1.1
-	sol.light_color = Color("#ffe7c4")
+	sol.rotation_degrees = Vector3(-38, -58, 0)
+	sol.light_energy = 1.35
+	sol.light_color = Color("#ffb27a")
 	sol.shadow_enabled = true
+	sol.directional_shadow_max_distance = 60.0
 	add_child(sol)
+	var preenche := DirectionalLight3D.new()
+	preenche.rotation_degrees = Vector3(-60, 125, 0)
+	preenche.light_energy = 0.35
+	preenche.light_color = Color("#6f8fbf")
+	add_child(preenche)
 
 	piv = Node3D.new()
 	piv.position = Vector3(6, 0, PROF / 2.0)
 	add_child(piv)
 	cam = Camera3D.new()
-	cam.fov = 50
+	cam.fov = 45
 	piv.add_child(cam)
 	_aplicar_zoom()
 
 	var chao := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
-	pm.size = Vector2(LARG + 10, PROF + 10)
+	pm.size = Vector2(LARG + 40, PROF + 40)
 	chao.mesh = pm
-	chao.position = Vector3(LARG / 2.0, -0.01, PROF / 2.0)
-	var mc := StandardMaterial3D.new()
-	mc.albedo_color = Color("#2c3324")
-	mc.roughness = 1.0
-	chao.material_override = mc
+	chao.position = Vector3(LARG / 2.0, -0.02, PROF / 2.0)
+	chao.material_override = _mat_ruido(Color("#1d1a15"), Color("#3a3326"), 0.12, 0.03)
 	add_child(chao)
-
 	var arena := MeshInstance3D.new()
 	var pa_mesh := PlaneMesh.new()
 	pa_mesh.size = Vector2(LARG, PROF)
 	arena.mesh = pa_mesh
 	arena.position = Vector3(LARG / 2.0, 0, PROF / 2.0)
-	var ma := StandardMaterial3D.new()
-	ma.albedo_color = Color("#4a5636")
-	ma.roughness = 1.0
-	arena.material_override = ma
+	arena.material_override = _mat_ruido(Color("#2e2a20"), Color("#59523e"), 0.18, 0.045)
 	add_child(arena)
 
 	mat_linha = StandardMaterial3D.new()
@@ -123,7 +143,251 @@ func _montar_cena() -> void:
 	im = ImmediateMesh.new()
 	var desenho := MeshInstance3D.new()
 	desenho.mesh = im
+	desenho.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(desenho)
+
+	lbl_chance = Label3D.new()
+	lbl_chance.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl_chance.no_depth_test = true
+	lbl_chance.render_priority = 12
+	lbl_chance.font_size = 90
+	lbl_chance.outline_size = 18
+	lbl_chance.pixel_size = 0.006
+	lbl_chance.visible = false
+	add_child(lbl_chance)
+
+	var mat_escudo := StandardMaterial3D.new()
+	mat_escudo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_escudo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat_escudo.albedo_color = Color(0.35, 0.7, 1.0, 0.55)
+	mat_escudo.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for i in 6:
+		var e := MeshInstance3D.new()
+		var b := BoxMesh.new()
+		b.size = Vector3(0.55, 1.0, 0.05)
+		e.mesh = b
+		e.material_override = mat_escudo
+		e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		e.visible = false
+		add_child(e)
+		escudos.append(e)
+
+	_decorar()
+
+
+## Material com textura de ruído (terra, pedra) e relevo.
+func _mat_ruido(c1: Color, c2: Color, escala: float, freq: float) -> StandardMaterial3D:
+	var ruido := FastNoiseLite.new()
+	ruido.frequency = freq
+	ruido.fractal_octaves = 5
+	ruido.seed = rng.randi()
+	var grad := Gradient.new()
+	grad.set_color(0, c1)
+	grad.set_color(1, c2)
+	var tex := NoiseTexture2D.new()
+	tex.width = 512
+	tex.height = 512
+	tex.seamless = true
+	tex.noise = ruido
+	tex.color_ramp = grad
+	var nrm := NoiseTexture2D.new()
+	nrm.width = 512
+	nrm.height = 512
+	nrm.seamless = true
+	nrm.noise = ruido
+	nrm.as_normal_map = true
+	nrm.bump_strength = 8.0
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = tex
+	m.normal_enabled = true
+	m.normal_texture = nrm
+	m.roughness = 0.95
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3(escala, escala, escala)
+	return m
+
+
+func _bloco(tam: Vector3, pos: Vector3, mat: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bx := BoxMesh.new()
+	bx.size = tam
+	mi.mesh = bx
+	mi.position = pos
+	mi.rotation_degrees = rot
+	mi.material_override = mat
+	add_child(mi)
+	return mi
+
+
+## Ruínas: muro baixo com topo quebrado ou pilar com base e capitel; entulho em volta.
+func _visual_obstaculo(cx: float, cz: float, sx: float, sz: float, alta: bool, mat: Material) -> void:
+	var longo_x := sx >= sz
+	var comp := maxf(sx, sz)
+	if alta and absf(sx - sz) < 0.35:
+		_bloco(Vector3(sx, 0.25, sz), Vector3(cx, 0.125, cz), mat)
+		var col := MeshInstance3D.new()
+		var cil := CylinderMesh.new()
+		cil.top_radius = minf(sx, sz) * 0.36
+		cil.bottom_radius = minf(sx, sz) * 0.42
+		cil.height = 2.1
+		col.mesh = cil
+		col.position = Vector3(cx, 1.3, cz)
+		col.material_override = mat
+		add_child(col)
+		_bloco(Vector3(sx * 0.95, 0.22, sz * 0.95), Vector3(cx, 2.45, cz), mat, Vector3(rng.randf_range(-6, 6), rng.randf_range(0, 40), rng.randf_range(-6, 6)))
+	else:
+		var h := 2.2 if alta else 0.8
+		_bloco(Vector3(sx, h, sz), Vector3(cx, h / 2.0, cz), mat)
+		var n := 3 if comp > 1.6 else 2
+		for i in n:
+			var t := (float(i) + 0.5) / n - 0.5
+			var pedaco := comp / n * rng.randf_range(0.75, 1.0)
+			var alt := rng.randf_range(0.12, 0.42) * (1.6 if alta else 1.0)
+			var tam := Vector3(pedaco, alt, minf(sx, sz) * 0.92) if longo_x else Vector3(minf(sx, sz) * 0.92, alt, pedaco)
+			var pos := Vector3(cx + (t * comp if longo_x else 0.0), h + alt / 2.0 - 0.04, cz + (0.0 if longo_x else t * comp))
+			_bloco(tam, pos, mat, Vector3(rng.randf_range(-5, 5), rng.randf_range(-4, 4), rng.randf_range(-7, 7)))
+	for i in 3:
+		var a := rng.randf() * TAU
+		var d := Vector3(cos(a), 0, sin(a)) * (comp * 0.5 + rng.randf_range(0.2, 0.55))
+		var s := rng.randf_range(0.12, 0.28)
+		_bloco(Vector3(s, s * 0.7, s * 1.2), Vector3(cx, s * 0.3, cz) + d, mat, Vector3(rng.randf_range(0, 30), rng.randf_range(0, 360), rng.randf_range(0, 30)))
+
+
+## Cenário em volta da arena: árvores mortas, pedras, braseiros e pedrinhas no chão.
+func _decorar() -> void:
+	var pedra := _mat_ruido(Color("#4a4640"), Color("#8a8476"), 0.6, 0.12)
+	var tronco := StandardMaterial3D.new()
+	tronco.albedo_color = Color("#2a221c")
+	tronco.roughness = 1.0
+	for i in 26:
+		var lado := i % 4
+		var p := Vector3.ZERO
+		match lado:
+			0:
+				p = Vector3(rng.randf_range(-6, LARG + 6), 0, rng.randf_range(-6, -1.2))
+			1:
+				p = Vector3(rng.randf_range(-6, LARG + 6), 0, rng.randf_range(PROF + 1.2, PROF + 6))
+			2:
+				p = Vector3(rng.randf_range(-6, -1.2), 0, rng.randf_range(-2, PROF + 2))
+			_:
+				p = Vector3(rng.randf_range(LARG + 1.2, LARG + 6), 0, rng.randf_range(-2, PROF + 2))
+		if i % 3 == 0:
+			var s := rng.randf_range(0.4, 1.1)
+			var r := MeshInstance3D.new()
+			var sm := SphereMesh.new()
+			sm.radius = s
+			sm.height = s * 1.3
+			r.mesh = sm
+			r.position = p + Vector3(0, s * 0.3, 0)
+			r.rotation_degrees = Vector3(rng.randf_range(-15, 15), rng.randf_range(0, 360), 0)
+			r.material_override = pedra
+			add_child(r)
+		else:
+			var h := rng.randf_range(2.5, 4.5)
+			var t := MeshInstance3D.new()
+			var c := CylinderMesh.new()
+			c.top_radius = 0.06
+			c.bottom_radius = 0.2
+			c.height = h
+			t.mesh = c
+			t.position = p + Vector3(0, h / 2.0, 0)
+			t.rotation_degrees = Vector3(rng.randf_range(-6, 6), 0, rng.randf_range(-6, 6))
+			t.material_override = tronco
+			add_child(t)
+			for g in 3:
+				var gm := MeshInstance3D.new()
+				var gc := CylinderMesh.new()
+				gc.top_radius = 0.02
+				gc.bottom_radius = 0.06
+				gc.height = rng.randf_range(0.8, 1.5)
+				gm.mesh = gc
+				gm.position = p + Vector3(0, h * rng.randf_range(0.5, 0.85), 0)
+				gm.rotation_degrees = Vector3(rng.randf_range(35, 65), rng.randf_range(0, 360), 0)
+				gm.material_override = tronco
+				add_child(gm)
+	for i in 60:
+		var s := rng.randf_range(0.05, 0.14)
+		_bloco(Vector3(s, s * 0.6, s), Vector3(rng.randf_range(0.3, LARG - 0.3), s * 0.25, rng.randf_range(0.3, PROF - 0.3)), pedra, Vector3(rng.randf_range(0, 40), rng.randf_range(0, 360), 0))
+	for p in [Vector3(-0.9, 0, 3.0), Vector3(-0.9, 0, 13.0), Vector3(LARG + 0.9, 0, 5.0), Vector3(LARG + 0.9, 0, 11.0), Vector3(9.0, 0, -0.9), Vector3(15.0, 0, PROF + 0.9)]:
+		_braseiro(p)
+
+
+func _braseiro(p: Vector3) -> void:
+	var ferro := StandardMaterial3D.new()
+	ferro.albedo_color = Color("#2b2826")
+	ferro.metallic = 0.7
+	ferro.roughness = 0.5
+	var haste := MeshInstance3D.new()
+	var c := CylinderMesh.new()
+	c.top_radius = 0.05
+	c.bottom_radius = 0.12
+	c.height = 1.0
+	haste.mesh = c
+	haste.position = p + Vector3(0, 0.5, 0)
+	haste.material_override = ferro
+	add_child(haste)
+	var bacia := MeshInstance3D.new()
+	var b := CylinderMesh.new()
+	b.top_radius = 0.32
+	b.bottom_radius = 0.18
+	b.height = 0.22
+	bacia.mesh = b
+	bacia.position = p + Vector3(0, 1.1, 0)
+	bacia.material_override = ferro
+	add_child(bacia)
+	var fogo := MeshInstance3D.new()
+	var f := SphereMesh.new()
+	f.radius = 0.24
+	f.height = 0.4
+	fogo.mesh = f
+	fogo.position = p + Vector3(0, 1.28, 0)
+	var mf := StandardMaterial3D.new()
+	mf.albedo_color = Color("#ff8a2a")
+	mf.emission_enabled = true
+	mf.emission = Color("#ff6a10")
+	mf.emission_energy_multiplier = 5.0
+	mf.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fogo.material_override = mf
+	add_child(fogo)
+	var luz := OmniLight3D.new()
+	luz.light_color = Color("#ff9a4a")
+	luz.light_energy = 1.6
+	luz.omni_range = 7.5
+	luz.shadow_enabled = false
+	luz.position = p + Vector3(0, 1.6, 0)
+	add_child(luz)
+	tochas.append(luz)
+	var pt := GPUParticles3D.new()
+	pt.amount = 24
+	pt.lifetime = 1.2
+	pt.position = p + Vector3(0, 1.35, 0)
+	var pm := ParticleProcessMaterial.new()
+	pm.direction = Vector3.UP
+	pm.spread = 20.0
+	pm.initial_velocity_min = 0.6
+	pm.initial_velocity_max = 1.4
+	pm.gravity = Vector3(0, 0.4, 0)
+	pm.color = Color("#ffb35a")
+	pt.process_material = pm
+	pt.draw_pass_1 = _quad_particula(Color("#ffb35a"), 0.05)
+	add_child(pt)
+
+
+func _quad_particula(cor: Color, tam: float) -> QuadMesh:
+	var q := QuadMesh.new()
+	q.size = Vector2(tam, tam)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = cor
+	m.emission_enabled = true
+	m.emission = cor
+	m.emission_energy_multiplier = 3.0
+	q.material = m
+	return q
 
 
 func _aplicar_zoom() -> void:
@@ -132,12 +396,8 @@ func _aplicar_zoom() -> void:
 
 
 func _montar_mapa() -> void:
-	var mat_baixa := StandardMaterial3D.new()
-	mat_baixa.albedo_color = Color("#86806f")
-	mat_baixa.roughness = 0.95
-	var mat_alta := StandardMaterial3D.new()
-	mat_alta.albedo_color = Color("#5a5662")
-	mat_alta.roughness = 0.9
+	var pedra := _mat_ruido(Color("#4d4a44"), Color("#9a9384"), 0.55, 0.1)
+	var pedra_escura := _mat_ruido(Color("#36333a"), Color("#6e6870"), 0.55, 0.1)
 	for m in D.MAPA:
 		var alta: bool = m[4]
 		var cx: float = m[0]
@@ -145,14 +405,7 @@ func _montar_mapa() -> void:
 		var sx: float = m[2]
 		var sz: float = m[3]
 		obstaculos.append({"rect": Rect2(cx - sx / 2.0, cz - sz / 2.0, sx, sz), "alta": alta})
-		var mi := MeshInstance3D.new()
-		var bx := BoxMesh.new()
-		var h := 2.6 if alta else 1.0
-		bx.size = Vector3(sx, h, sz)
-		mi.mesh = bx
-		mi.position = Vector3(cx, h / 2.0, cz)
-		mi.material_override = mat_alta if alta else mat_baixa
-		add_child(mi)
+		_visual_obstaculo(cx, cz, sx, sz, alta, pedra_escura if alta else pedra)
 
 	astar.region = Rect2i(0, 0, int(LARG / CEL), int(PROF / CEL))
 	astar.cell_size = Vector2(CEL, CEL)
@@ -216,7 +469,26 @@ func _criar_fenda(p: Vector3, tipo: int) -> void:
 	rot.modulate = Color("#d9a8ff")
 	rot.position.y = 1.4
 	no.add_child(rot)
-	fendas.append({"pos": p, "selada": false, "mat": mat, "luz": luz, "rot": rot, "tipo": tipo})
+	var pt := GPUParticles3D.new()
+	pt.amount = 48
+	pt.lifetime = 1.8
+	pt.position = Vector3(0, 0.1, 0)
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
+	pm.emission_ring_axis = Vector3.UP
+	pm.emission_ring_radius = 0.75
+	pm.emission_ring_inner_radius = 0.3
+	pm.emission_ring_height = 0.05
+	pm.direction = Vector3.UP
+	pm.spread = 12.0
+	pm.initial_velocity_min = 0.5
+	pm.initial_velocity_max = 1.3
+	pm.gravity = Vector3(0, 0.6, 0)
+	pm.color = Color("#b56cff")
+	pt.process_material = pm
+	pt.draw_pass_1 = _quad_particula(Color("#c98bff"), 0.07)
+	no.add_child(pt)
+	fendas.append({"pos": p, "selada": false, "mat": mat, "luz": luz, "rot": rot, "tipo": tipo, "part": pt})
 	var c0 := _celula(p)
 	for dx in range(-2, 3):
 		for dy in range(-2, 3):
@@ -253,6 +525,10 @@ func _nova_unidade(k: String, d: Dictionary, eh_heroi: bool, p: Vector3) -> Unid
 
 
 func _process(delta: float) -> void:
+	tempo += delta
+	for i in tochas.size():
+		var l: OmniLight3D = tochas[i]
+		l.light_energy = 1.5 + sin(tempo * 11.0 + i * 1.7) * 0.18 + sin(tempo * 23.0 + i) * 0.1
 	var v := Vector2.ZERO
 	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
 		v.y -= 1
@@ -508,6 +784,7 @@ func _ferir(u: Unidade, n: int) -> void:
 	if u.morto or n <= 0:
 		return
 	_flutuar(u.position, "-%d" % n, Color("#ff5a4a"))
+	u.piscar()
 	if u.heroi:
 		if u.caido:
 			u.salv_falha += 1
@@ -557,7 +834,7 @@ func _matar(u: Unidade) -> void:
 	u.caido = false
 	u.prontidao = false
 	_atualizar_vigia(u)
-	u.atualizar()
+	u.anim_morte()
 	if u.heroi:
 		registrar("[color=#ff5544][b]%s morreu.[/b][/color]" % u.nome_curto())
 	elif u.chefe:
@@ -572,15 +849,27 @@ func _matar(u: Unidade) -> void:
 
 func _executar(h: Unidade, e: Unidade) -> void:
 	h.pa -= 1
+	var zoom_antes := zoom
+	zoom = 7.0
+	_aplicar_zoom()
+	_focar(e.position)
 	h.olhar(e.position)
+	Engine.time_scale = 0.35
+	hud.flash(Color(0.75, 0.08, 0.04, 0.45))
 	h.golpe()
+	await get_tree().create_timer(0.45, true, false, true).timeout
+	Engine.time_scale = 1.0
 	registrar("[color=#ffcc55]%s executa %s com um Golpe de Misericórdia! +1 PA para cada aliado.[/color]" % [h.nome_curto(), e.nome_curto()])
+	_flutuar(e.position, "EXECUTADO", Color("#ff5a3a"))
 	_matar(e)
 	for o in herois:
 		if o != h and not o.morto and not o.caido:
 			o.pa += 1
+			o.atualizar()
 			_flutuar(o.position, "+1 PA", Color("#ffdd55"))
-	await get_tree().create_timer(0.3).timeout
+	await get_tree().create_timer(0.5).timeout
+	zoom = zoom_antes
+	_aplicar_zoom()
 
 
 func _reerguer(h: Unidade, a: Unidade) -> void:
@@ -601,6 +890,7 @@ func _selar(f: Dictionary, quem: String) -> void:
 	f["selada"] = true
 	(f["mat"] as StandardMaterial3D).emission = Color("#3a3a3a")
 	(f["luz"] as OmniLight3D).visible = false
+	(f["part"] as GPUParticles3D).emitting = false
 	(f["rot"] as Label3D).text = "Fenda selada"
 	(f["rot"] as Label3D).modulate = Color("#999999")
 	_flutuar(f["pos"], "Selada!", Color("#c58cff"))
@@ -886,7 +1176,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 				_clique(p)
 	elif ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
-		caixa_dica.position = mm.position + Vector2(18, 18)
+		hud.mover_dica(mm.position)
 		var p = _ponto_chao(mm.position)
 		if p != null:
 			hover_ponto = p
@@ -899,6 +1189,12 @@ func _unhandled_input(ev: InputEvent) -> void:
 			_cancelar()
 		elif k.keycode == KEY_TAB:
 			_proximo_heroi()
+		elif k.keycode >= KEY_1 and k.keycode <= KEY_9 and fase == "jogador" and not ocupado and not acabou:
+			var lista := _lista_acoes()
+			var idx := int(k.keycode - KEY_1)
+			if idx < lista.size() and bool(lista[idx]["ok"]) and String(lista[idx]["tecla"]) == str(idx + 1):
+				var cb: Callable = lista[idx]["cb"]
+				cb.call()
 
 
 func _ponto_chao(pos: Vector2) -> Variant:
@@ -1047,8 +1343,69 @@ func _proximo_heroi(so_com_pa: bool = false) -> void:
 
 func _limpar_desenho() -> void:
 	im.clear_surfaces()
-	if caixa_dica != null:
-		caixa_dica.visible = false
+	if hud != null:
+		hud.dica("")
+		hud.mostrar_alvo({})
+	if lbl_chance != null:
+		lbl_chance.visible = false
+	for e in escudos:
+		(e as Node3D).visible = false
+
+
+func _tri_disco(tris: Array, c: Vector3, r0: float, r1: float, cor: Color) -> void:
+	var n := 56
+	for i in n:
+		var a1 := TAU * float(i) / n
+		var a2 := TAU * float(i + 1) / n
+		var d1 := Vector3(cos(a1), 0, sin(a1))
+		var d2 := Vector3(cos(a2), 0, sin(a2))
+		if r0 <= 0.0:
+			tris.append([c, c + d1 * r1, c + d2 * r1, cor])
+		else:
+			tris.append([c + d1 * r0, c + d1 * r1, c + d2 * r1, cor])
+			tris.append([c + d1 * r0, c + d2 * r1, c + d2 * r0, cor])
+
+
+func _tri_faixa(tris: Array, a: Vector3, b: Vector3, larg: float, cor: Color) -> void:
+	var d := b - a
+	d.y = 0
+	if d.length() < 0.001:
+		return
+	var lado := Vector3(-d.z, 0, d.x).normalized() * larg * 0.5
+	tris.append([a - lado, a + lado, b + lado, cor])
+	tris.append([a - lado, b + lado, b - lado, cor])
+
+
+func _cor_chance(c: float) -> Color:
+	if c >= 0.65:
+		return Color("#7ed957")
+	if c >= 0.4:
+		return Color("#f2c14e")
+	return Color("#e5533d")
+
+
+## Mostra escudos azuis no destino: um para cada obstáculo colado (meio escudo = cobertura baixa).
+func _mostrar_escudos(p: Vector3) -> void:
+	var p2 := Vector2(p.x, p.z)
+	var k := 0
+	for o in obstaculos:
+		if k >= escudos.size():
+			break
+		var r: Rect2 = o["rect"]
+		if not r.grow(1.0).has_point(p2):
+			continue
+		var q := Vector2(clampf(p2.x, r.position.x, r.end.x), clampf(p2.y, r.position.y, r.end.y))
+		var d := q - p2
+		if d.length() < 0.01:
+			continue
+		d = d.normalized()
+		var e: MeshInstance3D = escudos[k]
+		var alt := 1.0 if o["alta"] else 0.5
+		e.scale = Vector3(1, alt, 1)
+		e.position = Vector3(p.x + d.x * 0.45, alt * 0.5 + 0.02, p.z + d.y * 0.45)
+		e.visible = true
+		e.look_at(e.position + Vector3(d.x, 0, d.y), Vector3.UP)
+		k += 1
 
 
 func _circulo(linhas: Array, c: Vector3, r: float, cor: Color) -> void:
@@ -1093,73 +1450,108 @@ func _redesenhar() -> void:
 	if fase != "jogador" or sel == null or sel.morto or sel.caido or ocupado or acabou:
 		return
 	var linhas: Array = []
+	var tris: Array = []
 	if sel.pa > 0:
-		_circulo(linhas, sel.position, sel.mov, Color(0.3, 0.8, 1.0, 0.45))
+		_tri_disco(tris, sel.position, 0.0, sel.mov, Color(0.25, 0.6, 1.0, 0.1))
+		_circulo(linhas, sel.position, sel.mov, Color(0.35, 0.75, 1.0, 0.7))
 		if sel.pa >= 2:
-			_circulo(linhas, sel.position, sel.mov * sel.pa, Color(1.0, 0.8, 0.2, 0.3))
+			_tri_disco(tris, sel.position, sel.mov, sel.mov * sel.pa, Color(1.0, 0.75, 0.2, 0.05))
+			_circulo(linhas, sel.position, sel.mov * sel.pa, Color(1.0, 0.78, 0.25, 0.45))
 	var u := _unidade_em(hover_ponto)
 	var txt := ""
+	var alvo := {}
 	match modo:
 		"bola_fogo":
 			var ok := _dxz(sel.position, hover_ponto) <= ALC_MAGIA and _visao(sel.position, hover_ponto)
-			_circulo(linhas, hover_ponto, RAIO_BOLA, Color(1, 0.4, 0.1, 0.95) if ok else Color(0.6, 0.6, 0.6, 0.6))
-			txt = "Bola de Fogo: 3d6 de fogo em todos no círculo\n(aliados também!) - resistência Des CD 13" if ok else "Fora de alcance ou sem linha de visão"
+			var cor_b := Color(1, 0.4, 0.1, 0.95) if ok else Color(0.6, 0.6, 0.6, 0.6)
+			_tri_disco(tris, hover_ponto, 0.0, RAIO_BOLA, Color(cor_b.r, cor_b.g, cor_b.b, 0.18))
+			_circulo(linhas, hover_ponto, RAIO_BOLA, cor_b)
+			txt = "BOLA DE FOGO\n3d6 de fogo em todos no círculo (aliados também!)\nResistência de Destreza CD 13 reduz à metade" if ok else "Fora de alcance ou sem linha de visão"
 		"prontidao":
 			var arma := _arma_dist(sel)
 			var dir := hover_ponto - sel.position
 			dir.y = 0
 			if dir.length() > 0.2:
 				_cone_linhas(linhas, sel.position, dir.normalized(), float(arma["alc"]), Color(1, 0.6, 0.1, 0.9))
-			txt = "Prontidão: clique para escolher a direção\nAtaca quem entrar no cone (%d ataques)" % sel.pa
+			txt = "PRONTIDÃO\nClique para escolher a direção.\nAtaca quem se mover no cone (%d ataques)." % sel.pa
 		"palavra":
-			txt = "Palavra Curativa: clique num aliado (até 18 m)\nCura 1d4+3 e reergue quem caiu"
+			if u != null and u.heroi:
+				txt = "PALAVRA CURATIVA em %s\nCura 1d4+3 e reergue quem caiu" % u.nome_curto()
+			else:
+				txt = "PALAVRA CURATIVA: clique num aliado (até 18 m)"
 		"chama":
 			if u != null and not u.heroi and not u.caido:
-				txt = "Chama Sagrada em %s\nResistência Des CD 13 ou 1d8 radiante (ignora cobertura)" % u.nome_curto()
+				var p_ok := clampf(float(21 - (CD_MAGIA - u.mod_des)) / 20.0, 0.0, 1.0)
+				alvo = {"nome": u.nome, "pv": u.pv, "pv_max": u.pv_max, "ca": u.ca, "chance": 1.0 - p_ok, "cor": _cor_chance(1.0 - p_ok), "mods": "Chama Sagrada: 1d8 radiante se falhar na resistência de Destreza CD 13.\nIgnora cobertura."}
+				_mostrar_chance(u, 1.0 - p_ok)
 			else:
-				txt = "Chama Sagrada: clique num inimigo (até 18 m)"
+				txt = "CHAMA SAGRADA: clique num inimigo (até 18 m)"
 		_:
 			if u != null and not u.heroi:
 				if u.caido:
 					var perto := _dxz(sel.position, u.position) <= ALC_CORPO + 0.2
-					txt = "Golpe de Misericórdia (1 PA)\n+1 PA para cada aliado" + ("" if perto else "\nChegue ao lado dele primeiro")
+					txt = "GOLPE DE MISERICÓRDIA (1 PA)\n+1 PA para cada aliado" + ("" if perto else "\nChegue ao lado dele primeiro")
 				else:
 					var arma := _escolher_arma(sel, u)
 					if arma.is_empty():
-						txt = "%s (CA %d)\nFora de alcance ou sem linha de visão" % [u.nome, u.ca]
+						alvo = {"nome": u.nome, "pv": u.pv, "pv_max": u.pv_max, "ca": u.ca, "chance": -1.0, "cor": Color.WHITE, "mods": "Fora de alcance ou sem linha de visão."}
 					else:
 						var prev := _previsao(sel, u, arma)
-						txt = "%s (CA %d, %d/%d PV)\n%s: %d%% de acerto, dano %s\n%s" % [u.nome, u.ca, u.pv, u.pv_max, arma["nome"], roundi(float(prev["chance"]) * 100.0), arma["dano"], ", ".join(prev["motivos"])]
-						linhas.append([sel.position + Vector3(0, 1, 0), u.position + Vector3(0, 1, 0), Color(1, 0.3, 0.3, 0.9)])
+						var ch: float = prev["chance"]
+						var mods := "%s  ·  dano %s\n%s" % [arma["nome"], arma["dano"], "\n".join(prev["motivos"])]
+						if sel.chave == "ladino" and int(prev["vant"]) > 0 and not sel.furtivo_usado:
+							mods += "\n+ Ataque Furtivo (2d6)"
+						alvo = {"nome": u.nome, "pv": u.pv, "pv_max": u.pv_max, "ca": u.ca, "chance": ch, "cor": _cor_chance(ch), "mods": mods}
+						_mostrar_chance(u, ch)
+						linhas.append([sel.position + Vector3(0, 1.1, 0), u.position + Vector3(0, 1.1, 0), Color(1, 0.3, 0.25, 0.9)])
 			elif u != null and u.heroi and u.caido and u != sel:
-				txt = "Reerguer %s (1 PA)%s" % [u.nome_curto(), "" if _dxz(sel.position, u.position) <= ALC_CORPO + 0.2 else "\nChegue ao lado primeiro"]
+				txt = "REERGUER %s (1 PA)%s" % [u.nome_curto().to_upper(), "" if _dxz(sel.position, u.position) <= ALC_CORPO + 0.2 else "\nChegue ao lado primeiro"]
 			elif u == null:
 				var f := _fenda_em(hover_ponto)
 				if not f.is_empty():
-					txt = "Fenda selada" if f["selada"] else "Fenda Sombria: fique ao lado e gaste 2 PA para selar\n(ou acerte uma Bola de Fogo nela)"
+					txt = "Fenda selada" if f["selada"] else "FENDA SOMBRIA\nFique ao lado e gaste 2 PA para selar\n(ou acerte uma Bola de Fogo nela)"
 				elif sel.pa > 0:
 					var pts := _caminho(sel, hover_ponto)
 					if pts.size() >= 2:
 						var dist := _comp(pts)
 						var custo := int(ceil(dist / sel.mov))
-						var cor := Color(0.3, 0.9, 1.0, 0.95) if custo <= sel.pa else Color(1, 0.3, 0.3, 0.8)
+						var cor := Color(0.35, 0.8, 1.0, 0.9) if custo <= 1 else (Color(1.0, 0.8, 0.25, 0.9) if custo <= sel.pa else Color(1, 0.3, 0.3, 0.8))
 						for i in range(1, pts.size()):
-							linhas.append([pts[i - 1], pts[i], cor])
-						txt = "Mover: %d PA (%.1f m)%s" % [custo, dist, _cobertura_txt(pts[pts.size() - 1])]
+							_tri_faixa(tris, pts[i - 1], pts[i], 0.12, cor)
+						var fim := pts[pts.size() - 1]
+						_tri_disco(tris, fim, 0.32, 0.42, cor)
+						if custo <= sel.pa:
+							_mostrar_escudos(fim)
+						txt = "MOVER  %d PA  (%.1f m)%s" % [custo, dist, _cobertura_txt(fim)]
+	if not tris.is_empty():
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLES, mat_cone)
+		for t in tris:
+			var c: Color = t[3]
+			for k in 3:
+				var v: Vector3 = t[k]
+				im.surface_set_color(c)
+				im.surface_add_vertex(v + Vector3(0, 0.035, 0))
+		im.surface_end()
 	if not linhas.is_empty():
 		im.surface_begin(Mesh.PRIMITIVE_LINES, mat_linha)
 		for l in linhas:
 			var a: Vector3 = l[0]
 			var b: Vector3 = l[1]
-			var c: Color = l[2]
-			im.surface_set_color(c)
-			im.surface_add_vertex(a + Vector3(0, 0.06, 0))
-			im.surface_set_color(c)
-			im.surface_add_vertex(b + Vector3(0, 0.06, 0))
+			var c2: Color = l[2]
+			im.surface_set_color(c2)
+			im.surface_add_vertex(a + Vector3(0, 0.05, 0))
+			im.surface_set_color(c2)
+			im.surface_add_vertex(b + Vector3(0, 0.05, 0))
 		im.surface_end()
-	if txt != "":
-		lbl_dica.text = txt
-		caixa_dica.visible = true
+	hud.dica(txt)
+	hud.mostrar_alvo(alvo)
+
+
+func _mostrar_chance(u: Unidade, ch: float) -> void:
+	lbl_chance.text = "%d%%" % roundi(ch * 100.0)
+	lbl_chance.modulate = _cor_chance(ch)
+	lbl_chance.position = u.position + Vector3(0, 2.9 * (1.2 if u.chefe else 1.0), 0)
+	lbl_chance.visible = true
 
 
 # ------------------------------------------------------------------ turnos
@@ -1168,6 +1560,7 @@ func _iniciar_turno_jogador() -> void:
 	rodada += 1
 	fase = "jogador"
 	registrar("[b]--- Rodada %d: sua vez ---[/b]" % rodada)
+	hud.faixa("RODADA %d  —  SUA VEZ" % rodada, Color("#ece6da"))
 	for h in herois:
 		if h.morto:
 			continue
@@ -1230,6 +1623,8 @@ func _encerrar_turno() -> void:
 
 func _turno_inimigo() -> void:
 	registrar("[b]--- Turno dos inimigos ---[/b]")
+	hud.faixa("TURNO INIMIGO", Color("#e5533d"))
+	await get_tree().create_timer(0.9).timeout
 	for e in inimigos.duplicate():
 		if acabou:
 			return
@@ -1442,179 +1837,47 @@ func _checar_fim() -> bool:
 
 func _fim(vitoria: bool) -> void:
 	acabou = true
+	Engine.time_scale = 1.0
 	_limpar_desenho()
 	if vitoria:
-		lbl_fim.text = "VITÓRIA!\nAs Fendas Sombrias foram seladas e o Capitão caiu.\nRodadas: %d" % rodada
+		hud.fim("VITÓRIA\nAs Fendas Sombrias foram seladas\ne o Capitão caiu em %d rodadas." % rodada)
 	else:
-		lbl_fim.text = "DERROTA\nTodo o grupo foi abatido."
-	painel_fim.visible = true
+		hud.fim("DERROTA\nTodo o grupo foi abatido.")
 	registrar("[b]%s[/b]" % ("Vitória!" if vitoria else "Derrota."))
+	_atualizar_hud()
 
 
 # ------------------------------------------------------------------ HUD
 
 func registrar(t: String) -> void:
-	if log_txt != null:
-		log_txt.append_text(t + "\n")
-
-
-func _fundo(alfa: float = 0.6) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.05, 0.04, 0.08, alfa)
-	sb.border_color = Color("#c9a24a")
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(8)
-	return sb
-
-
-func _ancorar(c: Control, al: float, at: float, ar: float, ab: float, ol: float, ot: float, orr: float, ob: float) -> void:
-	c.anchor_left = al
-	c.anchor_top = at
-	c.anchor_right = ar
-	c.anchor_bottom = ab
-	c.offset_left = ol
-	c.offset_top = ot
-	c.offset_right = orr
-	c.offset_bottom = ob
-
-
-func _montar_hud() -> void:
-	var cl := CanvasLayer.new()
-	add_child(cl)
-
-	var topo := PanelContainer.new()
-	topo.add_theme_stylebox_override("panel", _fundo())
-	topo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cl.add_child(topo)
-	_ancorar(topo, 0.5, 0, 0.5, 0, -330, 8, 330, 48)
-	lbl_topo = Label.new()
-	lbl_topo.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_topo.add_theme_font_size_override("font_size", 17)
-	topo.add_child(lbl_topo)
-
-	var plog := PanelContainer.new()
-	plog.add_theme_stylebox_override("panel", _fundo(0.55))
-	plog.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cl.add_child(plog)
-	_ancorar(plog, 1, 0, 1, 0, -470, 8, -8, 380)
-	log_txt = RichTextLabel.new()
-	log_txt.bbcode_enabled = true
-	log_txt.scroll_following = true
-	log_txt.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	log_txt.add_theme_font_size_override("normal_font_size", 13)
-	log_txt.add_theme_font_size_override("bold_font_size", 13)
-	plog.add_child(log_txt)
-
-	caixa_cartas = HBoxContainer.new()
-	caixa_cartas.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	caixa_cartas.add_theme_constant_override("separation", 8)
-	cl.add_child(caixa_cartas)
-	_ancorar(caixa_cartas, 0, 1, 0, 1, 10, -112, 900, -10)
-
-	caixa_acoes = HBoxContainer.new()
-	caixa_acoes.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	caixa_acoes.add_theme_constant_override("separation", 6)
-	cl.add_child(caixa_acoes)
-	_ancorar(caixa_acoes, 0, 1, 1, 1, 10, -164, -10, -120)
-
-	var ajuda := Label.new()
-	ajuda.text = "WASD: câmera  ·  Q/E: girar  ·  Roda: zoom  ·  Tab: próximo herói  ·  Botão direito/Esc: cancelar"
-	ajuda.add_theme_font_size_override("font_size", 12)
-	ajuda.modulate = Color(1, 1, 1, 0.7)
-	ajuda.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cl.add_child(ajuda)
-	_ancorar(ajuda, 1, 1, 1, 1, -620, -28, -10, -8)
-	ajuda.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-
-	caixa_dica = PanelContainer.new()
-	caixa_dica.add_theme_stylebox_override("panel", _fundo(0.85))
-	caixa_dica.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	caixa_dica.visible = false
-	cl.add_child(caixa_dica)
-	lbl_dica = Label.new()
-	lbl_dica.add_theme_font_size_override("font_size", 14)
-	caixa_dica.add_child(lbl_dica)
-
-	painel_fim = PanelContainer.new()
-	painel_fim.add_theme_stylebox_override("panel", _fundo(0.92))
-	painel_fim.visible = false
-	cl.add_child(painel_fim)
-	_ancorar(painel_fim, 0.5, 0.5, 0.5, 0.5, -240, -100, 240, 100)
-	var vb := VBoxContainer.new()
-	vb.alignment = BoxContainer.ALIGNMENT_CENTER
-	painel_fim.add_child(vb)
-	lbl_fim = Label.new()
-	lbl_fim.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl_fim.add_theme_font_size_override("font_size", 22)
-	vb.add_child(lbl_fim)
-	var bn := Button.new()
-	bn.text = "Jogar de novo"
-	bn.pressed.connect(func(): get_tree().reload_current_scene())
-	vb.add_child(bn)
-
-
-func _botao(txt: String, cb: Callable, dica: String = "") -> Button:
-	var b := Button.new()
-	b.text = txt
-	b.tooltip_text = dica
-	b.pressed.connect(cb)
-	caixa_acoes.add_child(b)
-	return b
+	if hud != null:
+		hud.registrar(t)
 
 
 func _atualizar_hud() -> void:
-	if lbl_topo == null:
-		return
-	var abertas := fendas.filter(func(f): return not f["selada"]).size()
-	lbl_topo.text = "Rodada %d  ·  %s  ·  Fendas abertas: %d  ·  Inimigos: %d" % [rodada, "SUA VEZ" if fase == "jogador" else "Turno inimigo", abertas, _inimigos_vivos().size()]
-
-	for c in caixa_cartas.get_children():
-		c.queue_free()
 	for h in herois:
-		var b := Button.new()
-		b.custom_minimum_size = Vector2(210, 96)
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		var est := ""
-		if h.morto:
-			est = "MORTO"
-		elif h.caido:
-			est = "CAÍDO"
-		elif h.prontidao:
-			est = "Prontidão"
-		b.text = "%s\nPV %d/%d   CA %d\nPA %d   %s" % [h.nome, h.pv, h.pv_max, h.ca, h.pa, est]
-		if h == sel and fase == "jogador":
-			b.modulate = Color(1.0, 0.95, 0.55)
-		elif h.morto or h.caido:
-			b.modulate = Color(0.75, 0.5, 0.5)
-		b.disabled = h.morto
-		b.pressed.connect(_selecionar.bind(h))
-		caixa_cartas.add_child(b)
-	_atualizar_acoes()
+		h.atualizar()
+	if hud != null:
+		hud.atualizar()
 
 
-func _atualizar_acoes() -> void:
-	for c in caixa_acoes.get_children():
-		c.queue_free()
-	if fase != "jogador" or acabou:
-		return
-	if sel != null and not sel.morto and not sel.caido:
-		for hab in sel.dados["hab"]:
-			var id := String(hab["id"])
-			var rec := int(sel.recarga.get(id, 0))
-			var custo := int(hab["pa"])
-			var txt := "%s (%d PA)" % [hab["nome"], custo]
-			if rec > 0:
-				txt += "  [recarga %d]" % rec
-			var b := _botao(txt, _usar_hab.bind(id), String(hab["txt"]))
-			b.disabled = rec > 0 or sel.pa < custo or (custo == 0 and sel.pa <= 0 and id != "surto")
-		if not _arma_dist(sel).is_empty():
-			var bp := _botao("Prontidão (guarda %d PA)" % sel.pa, _btn_prontidao, "Vigia um cone: ataca cada inimigo que se mover dentro dele, um ataque por PA guardado. Dura até o seu próximo turno.")
-			bp.disabled = sel.pa <= 0
+func _lista_acoes() -> Array:
+	var l: Array = []
+	if sel == null or sel.morto or sel.caido:
+		return l
+	var tecla := 1
+	for hab in sel.dados["hab"]:
+		var id := String(hab["id"])
+		var rec := int(sel.recarga.get(id, 0))
+		var custo := int(hab["pa"])
+		l.append({"nome": hab["nome"], "custo": custo, "gratis": custo == 0, "tecla": str(tecla), "ok": rec == 0 and sel.pa >= custo and not ocupado, "ativo": modo == id, "rec": rec, "dica": hab["txt"], "cb": _usar_hab.bind(id)})
+		tecla += 1
+	if not _arma_dist(sel).is_empty():
+		l.append({"nome": "Prontidão", "custo": sel.pa, "tecla": str(tecla), "ok": sel.pa > 0 and not ocupado, "ativo": modo == "prontidao", "rec": 0, "dica": "Guarda todos os PA e vigia um cone: ataca cada inimigo que se mover dentro dele, um ataque por PA. Dura até o seu próximo turno.", "cb": _btn_prontidao})
 	if modo != "":
-		_botao("Cancelar", _cancelar)
-	_botao("Próximo herói (Tab)", _proximo_heroi)
-	_botao("Encerrar turno", _encerrar_turno, "Os inimigos agem. As Fendas Sombrias geram monstros a cada 2 rodadas.")
+		l.append({"nome": "Cancelar", "custo": 0, "tecla": "Esc", "ok": true, "ativo": false, "rec": 0, "dica": "Cancela a ação escolhida.", "cb": _cancelar})
+	l.append({"nome": "Próximo herói", "custo": 0, "tecla": "Tab", "ok": true, "ativo": false, "rec": 0, "dica": "Seleciona o próximo herói.", "cb": _proximo_heroi})
+	return l
 
 
 func _btn_prontidao() -> void:
