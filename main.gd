@@ -9,8 +9,8 @@ const D = preload("res://dados.gd")
 const R = preload("res://regras.gd")
 const Interface = preload("res://interface.gd")
 
-const LARG := 24.0
-const PROF := 16.0
+const LARG := 26.0
+const PROF := 18.0
 const CEL := 0.5
 const ALC_CORPO := 1.9
 const CONE_GRAUS := 35.0
@@ -393,17 +393,89 @@ func _aplicar_zoom() -> void:
 	cam.look_at(piv.global_position, Vector3.UP)
 
 
+const VILA := "res://modelos/vila/"
+const MALHAS := {
+	"parede": ["Wall_Plaster_Straight", "Wall_Plaster_WoodGrid", "Wall_UnevenBrick_Straight"],
+	"janela": ["Wall_Plaster_Window_Thin_Round", "Wall_Plaster_Window_Wide_Flat", "Wall_UnevenBrick_Window_Wide_Round"],
+	"ruina": ["Wall_UnevenBrick_Straight", "Wall_Plaster_Straight"],
+	"caixa": ["Prop_Crate"], "carroca": ["Prop_Wagon"], "cerca": ["Prop_WoodenFence_Single"], "chamine": ["Prop_Chimney"],
+}
+## Deslocamento para centrar a malha no retângulo de colisão (no eixo z local da peça).
+const DESLOC_Z := {"parede": 0.11, "janela": 0.11, "ruina": 0.11, "carroca": 1.14}
+var _cenas_vila := {}
+
+
+func _cena_vila(nome: String) -> PackedScene:
+	if not _cenas_vila.has(nome):
+		var cam_arq := VILA + nome + ".gltf"
+		_cenas_vila[nome] = load(cam_arq) if ResourceLoader.exists(cam_arq) else null
+	return _cenas_vila[nome]
+
+
+## Coloca uma peça do kit; devolve false se o arquivo não existir (aí usa o bloco antigo).
+func _peca_vila(tipo: String, x: float, z: float, rot: int) -> bool:
+	var lista: Array = MALHAS[tipo]
+	var cena := _cena_vila(lista[rng.randi() % lista.size()])
+	if cena == null:
+		return false
+	var n: Node3D = cena.instantiate()
+	add_child(n)
+	var vira := rot + (180 if rng.randf() < 0.5 and tipo in ["parede", "janela", "ruina", "caixa", "chamine"] else 0)
+	n.rotation_degrees = Vector3(0, -vira if tipo != "caixa" else rng.randf_range(-12, 12) - vira, 0)
+	var dz: float = DESLOC_Z.get(tipo, 0.0)
+	n.position = Vector3(x, 0, z) + n.basis * Vector3(0, 0, dz)
+	if tipo == "ruina":
+		n.scale = Vector3(1, rng.randf_range(0.3, 0.42), 1)
+		for k in 3:
+			var s := rng.randf_range(0.15, 0.35)
+			var lado := n.basis * Vector3(rng.randf_range(-0.9, 0.9), 0, (-0.45 if rng.randf() < 0.5 else 0.45))
+			_bloco(Vector3(s, s * 0.6, s * 1.2), Vector3(x, s * 0.25, z) + lado, _mat_entulho, Vector3(rng.randf_range(0, 30), rng.randf_range(0, 360), rng.randf_range(0, 30)))
+	return true
+
+
+func _piso(x: float, z: float) -> void:
+	var cena := _cena_vila("Floor_UnevenBrick")
+	if cena == null:
+		return
+	var n: Node3D = cena.instantiate()
+	add_child(n)
+	n.position = Vector3(x, 0.005, z)
+	n.rotation_degrees = Vector3(0, 90 * (rng.randi() % 4), 0)
+
+
+var _mat_entulho: Material = null
+
+
 func _montar_mapa() -> void:
 	var pedra := _mat_ruido(Color("#4d4a44"), Color("#9a9384"), 0.55, 0.1)
 	var pedra_escura := _mat_ruido(Color("#36333a"), Color("#6e6870"), 0.55, 0.1)
-	for m in D.MAPA:
-		var alta: bool = m[4]
-		var cx: float = m[0]
-		var cz: float = m[1]
-		var sx: float = m[2]
-		var sz: float = m[3]
-		obstaculos.append({"rect": Rect2(cx - sx / 2.0, cz - sz / 2.0, sx, sz), "alta": alta})
-		_visual_obstaculo(cx, cz, sx, sz, alta, pedra_escura if alta else pedra)
+	_mat_entulho = pedra
+	for p in D.PECAS:
+		var tipo: String = p[0]
+		var x: float = p[1]
+		var z: float = p[2]
+		var rot: int = p[3]
+		var t: Array = D.TAM_PECA[tipo]
+		var sx: float = t[0]
+		var sz: float = t[1]
+		if rot == 90:
+			var tmp := sx
+			sx = sz
+			sz = tmp
+		var alta: bool = t[2]
+		obstaculos.append({"rect": Rect2(x - sx / 2.0, z - sz / 2.0, sx, sz), "alta": alta})
+		if not _peca_vila(tipo, x, z, rot):
+			_visual_obstaculo(x, z, sx, sz, alta, pedra_escura if alta else pedra)
+	# pisos de pedra: rua do meio (com falhas) e dentro das casas
+	for gx in range(13):
+		for gz in D.RUA_Z:
+			if rng.randf() < 0.85:
+				_piso(1.0 + gx * 2.0, gz)
+	for c in D.CASAS:
+		for a in 2:
+			for b in 2:
+				if rng.randf() < 0.8:
+					_piso(c[0] + 1.0 + a * 2.0, c[1] + 1.0 + b * 2.0)
 
 	astar.region = Rect2i(0, 0, int(LARG / CEL), int(PROF / CEL))
 	astar.cell_size = Vector2(CEL, CEL)
@@ -419,8 +491,10 @@ func _montar_mapa() -> void:
 					astar.set_point_solid(Vector2i(x, y), true)
 					break
 
-	_criar_fenda(Vector3(21.5, 0, 3.0), 0)
-	_criar_fenda(Vector3(21.5, 0, 13.0), 1)
+	var tf := 0
+	for f in D.FENDAS:
+		_criar_fenda(Vector3(f[0], 0, f[1]), tf)
+		tf += 1
 
 
 func _criar_fenda(p: Vector3, tipo: int) -> void:
@@ -496,15 +570,16 @@ func _criar_fenda(p: Vector3, tipo: int) -> void:
 
 
 func _criar_unidades() -> void:
-	var pos_h := [Vector3(1.5, 0, 6.25), Vector3(1.5, 0, 9.75), Vector3(2.25, 0, 4.25), Vector3(2.25, 0, 11.75)]
+	var pos_h: Array = []
+	for p in D.POS_HEROIS:
+		pos_h.append(Vector3(p[0], 0, p[1]))
 	var i := 0
 	for k in ["guerreiro", "ladino", "mago", "clerigo"]:
 		_nova_unidade(k, D.HEROIS[k], true, pos_h[i])
 		i += 1
-	var ini := [
-		["goblin", Vector3(18.25, 0, 4.75)], ["goblin", Vector3(18.25, 0, 11.25)], ["orc", Vector3(17.75, 0, 9.25)],
-		["goblin", Vector3(20.75, 0, 6.75)], ["capitao", Vector3(22.75, 0, 8.25)],
-	]
+	var ini: Array = []
+	for e in D.POS_INIMIGOS:
+		ini.append([e[0], Vector3(e[1], 0, e[2])])
 	for e in ini:
 		_nova_unidade(e[0], D.INIMIGOS[e[0]], false, e[1])
 
